@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SMS Reply Tracker — Goals Plastic Surgery</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet">
+  <style>
+    body { background: #f0f2f5; font-family: 'Segoe UI', system-ui, sans-serif; }
+    .navbar { background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%); }
+    .stat-card { border: none; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+    .stat-card .stat-number { font-size: 2.4rem; font-weight: 700; line-height: 1; }
+    .convo-card {
+      border: none; border-radius: 10px; box-shadow: 0 2px 6px rgba(0,0,0,.07);
+      transition: transform .15s, box-shadow .15s; cursor: pointer;
+    }
+    .convo-card:hover { transform: translateY(-2px); box-shadow: 0 6px 16px rgba(0,0,0,.13); }
+    .convo-card .patient-name { font-weight: 600; font-size: 1rem; }
+    .convo-card .msg-preview { font-size: .85rem; color: #555; overflow: hidden;
+      white-space: nowrap; text-overflow: ellipsis; max-width: 100%; }
+    .wait-badge { font-size: .9rem; font-weight: 700; }
+    .section-title { font-weight: 700; font-size: 1.1rem; letter-spacing: .01em; }
+    .badge-escalation { font-size: .78rem; }
+    .tab-pane { padding-top: 1.25rem; }
+    #toast-container { position: fixed; bottom: 1rem; right: 1rem; z-index: 9999; }
+    .msg-bubble {
+      max-width: 75%; border-radius: 16px; padding: .55rem .9rem;
+      font-size: .88rem; line-height: 1.45; word-break: break-word;
+    }
+    .msg-inbound  .msg-bubble { background: #e8f0fe; color: #222; border-bottom-left-radius: 4px; }
+    .msg-outbound .msg-bubble { background: #d4edda; color: #155724; border-bottom-right-radius: 4px; margin-left: auto; }
+    .msg-outbound { display: flex; flex-direction: column; align-items: flex-end; }
+    .msg-meta { font-size: .72rem; color: #888; margin-top: 2px; }
+    .msg-outbound .msg-meta { text-align: right; }
+    .thread-scroll { max-height: 420px; overflow-y: auto; }
+    .alert-critical { border-left: 5px solid #dc3545; }
+    .alert-waiting  { border-left: 5px solid #fd7e14; }
+    .search-box { max-width: 320px; }
+    @media (max-width: 576px) { .stat-number { font-size: 1.8rem; } }
+  </style>
+</head>
+<body>
+
+<!-- Navbar -->
+<nav class="navbar navbar-dark px-4 py-2 mb-4">
+  <span class="navbar-brand fw-bold fs-5">
+    <i class="bi bi-chat-dots-fill me-2 text-info"></i>SMS Reply Tracker
+  </span>
+  <div class="d-flex align-items-center gap-3">
+    {% if fetched_at %}
+    <small class="text-secondary">Last sync: <span id="fetchedAt">{{ fetched_at }}</span></small>
+    {% endif %}
+    <button class="btn btn-sm btn-outline-light" id="refreshBtn" onclick="doRefresh()">
+      <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+    </button>
+  </div>
+</nav>
+
+<div class="container-fluid px-4">
+
+  {% if preview_mode %}
+  <div class="alert alert-info d-flex align-items-center mb-3 py-2" role="alert">
+    <i class="bi bi-eye me-2"></i>
+    <div><strong>Preview mode</strong> — showing last 200 real records from ZohoCRM.
+    Add Zoho credentials to <code>.env</code> to load all data live.</div>
+  </div>
+  {% endif %}
+
+  {% if error %}
+  <div class="alert alert-danger d-flex align-items-center mb-4" role="alert">
+    <i class="bi bi-exclamation-triangle-fill me-2 fs-5"></i>
+    <div><strong>Error loading data:</strong> {{ error }}<br>
+      <small>Check your <code>.env</code> credentials and try again.</small>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if summary %}
+
+  <!-- Stats row -->
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-md-3">
+      <div class="stat-card card p-3 h-100">
+        <div class="text-muted small mb-1"><i class="bi bi-people me-1"></i>Total Conversations</div>
+        <div class="stat-number text-dark">{{ summary.total_conversations }}</div>
+        <div class="text-muted" style="font-size:.8rem">{{ summary.total_messages }} messages</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="stat-card card p-3 h-100 border-start border-danger border-3">
+        <div class="text-muted small mb-1"><i class="bi bi-clock-history me-1"></i>Needs Reply</div>
+        <div class="stat-number text-danger">{{ summary.needs_reply | length }}</div>
+        <div class="text-muted" style="font-size:.8rem">Waiting &gt;{{ threshold_hours }}h</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="stat-card card p-3 h-100 border-start border-warning border-3">
+        <div class="text-muted small mb-1"><i class="bi bi-exclamation-circle me-1"></i>Needs Escalation</div>
+        <div class="stat-number text-warning">{{ summary.needs_escalation | length }}</div>
+        <div class="text-muted" style="font-size:.8rem">Keyword matches</div>
+      </div>
+    </div>
+    <div class="col-6 col-md-3">
+      <div class="stat-card card p-3 h-100 border-start border-danger border-3">
+        <div class="text-muted small mb-1"><i class="bi bi-person-exclamation me-1"></i>Manager Alerts</div>
+        <div class="stat-number text-danger">{{ summary.manager_escalations | length }}</div>
+        <div class="text-muted" style="font-size:.8rem">Urgent review needed</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Escalation breakdown mini-row -->
+  <div class="row g-2 mb-4">
+    <div class="col-auto">
+      <span class="badge bg-warning text-dark px-3 py-2 fs-6">
+        💰 Billing: {{ summary.billing_escalations | length }}
+      </span>
+    </div>
+    <div class="col-auto">
+      <span class="badge bg-info text-dark px-3 py-2 fs-6">
+        🩺 Pre-Op: {{ summary.pre_op_escalations | length }}
+      </span>
+    </div>
+    <div class="col-auto">
+      <span class="badge bg-primary px-3 py-2 fs-6">
+        📅 Scheduling: {{ summary.scheduling_escalations | length }}
+      </span>
+    </div>
+    <div class="col-auto">
+      <span class="badge bg-danger px-3 py-2 fs-6">
+        🚨 Manager: {{ summary.manager_escalations | length }}
+      </span>
+    </div>
+    {% if ai_enabled %}
+    <div class="col-auto ms-auto">
+      <span class="badge bg-dark px-3 py-2 fs-6">✨ AI analysis enabled</span>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Tabs -->
+  <ul class="nav nav-tabs" id="mainTabs" role="tablist">
+    <li class="nav-item">
+      <button class="nav-link active" data-bs-toggle="tab" data-bs-target="#tab-reply">
+        <i class="bi bi-clock-history me-1"></i>No Reply
+        {% if summary.needs_reply %}<span class="badge bg-danger ms-1">{{ summary.needs_reply | length }}</span>{% endif %}
+      </button>
+    </li>
+    <li class="nav-item">
+      <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-escalation">
+        <i class="bi bi-exclamation-triangle me-1"></i>Escalations
+        {% if summary.needs_escalation %}<span class="badge bg-warning text-dark ms-1">{{ summary.needs_escalation | length }}</span>{% endif %}
+      </button>
+    </li>
+    <li class="nav-item">
+      <button class="nav-link" data-bs-toggle="tab" data-bs-target="#tab-all">
+        <i class="bi bi-list-ul me-1"></i>All Conversations
+      </button>
+    </li>
+  </ul>
+
+  <div class="tab-content">
+
+    <!-- ── No Reply Tab ── -->
+    <div class="tab-pane fade show active" id="tab-reply">
+      {% if not summary.needs_reply %}
+        <div class="alert alert-success mt-3">
+          <i class="bi bi-check-circle-fill me-2"></i>
+          All conversations have been replied to within {{ threshold_hours }} hours. Great work!
+        </div>
+      {% else %}
+        <p class="text-muted small mb-3">
+          Showing {{ summary.needs_reply | length }} conversation(s) where the patient's last message
+          has not received a manual team reply in over {{ threshold_hours }} hours — sorted by longest wait first.
+        </p>
+        <div class="row g-3">
+          {% for convo in summary.needs_reply %}
+          {% set wait = convo.hours_waiting %}
+          <div class="col-12 col-md-6 col-xl-4">
+            <div class="convo-card card p-3 {% if wait > 48 %}alert-critical{% else %}alert-waiting{% endif %}"
+                 onclick="showThread('{{ convo.key }}', '{{ convo.display_name | e }}')">
+              <div class="d-flex justify-content-between align-items-start mb-1">
+                <span class="patient-name">{{ convo.display_name }}</span>
+                <span class="badge {% if wait > 48 %}bg-danger{% else %}bg-warning text-dark{% endif %} wait-badge">
+                  {% if wait >= 24 %}
+                    {{ "%.0f" | format(wait) }}h
+                  {% else %}
+                    {{ "%.1f" | format(wait) }}h
+                  {% endif %}
+                </span>
+              </div>
+              <div class="text-muted" style="font-size:.78rem">{{ convo.customer_phone }}</div>
+              {% if convo.last_inbound %}
+              <div class="msg-preview mt-2">
+                <i class="bi bi-chat-left-text-fill text-primary me-1" style="font-size:.75rem"></i>
+                {{ convo.last_inbound.preview }}
+              </div>
+              <div class="text-muted mt-1" style="font-size:.75rem">
+                Received: {{ convo.last_inbound.created_time | fmt_dt }}
+              </div>
+              {% endif %}
+              {% if convo.escalation_flags %}
+              <div class="mt-2 d-flex flex-wrap gap-1">
+                {% for cat in convo.escalation_flags.keys() %}
+                {% set lbl = escalation_labels[cat] %}
+                <span class="badge bg-{{ lbl[1] }} badge-escalation">{{ lbl[0] }}</span>
+                {% endfor %}
+              </div>
+              {% endif %}
+              <div class="mt-2 text-muted" style="font-size:.73rem">
+                {{ convo.total_messages }} msgs &middot; {{ convo.session_count }} session(s) &middot;
+                {% if convo.zoho_url %}
+                <a href="{{ convo.zoho_url }}" target="_blank" onclick="event.stopPropagation()"
+                   class="text-primary">Open in CRM <i class="bi bi-box-arrow-up-right"></i></a>
+                {% endif %}
+              </div>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      {% endif %}
+    </div>
+
+    <!-- ── Escalation Tab ── -->
+    <div class="tab-pane fade" id="tab-escalation">
+      {% if not summary.needs_escalation %}
+        <div class="alert alert-success mt-3">
+          <i class="bi bi-check-circle-fill me-2"></i>No escalation keywords detected in recent conversations.
+        </div>
+      {% else %}
+
+        <!-- Manager alerts first -->
+        {% if summary.manager_escalations %}
+        <div class="mb-4">
+          <h6 class="section-title text-danger mb-3">
+            <i class="bi bi-exclamation-octagon-fill me-2"></i>🚨 Manager Escalations
+            <span class="badge bg-danger ms-2">{{ summary.manager_escalations | length }}</span>
+          </h6>
+          <div class="row g-3">
+            {% for convo in summary.manager_escalations %}
+            {{ _render_escalation_card(convo) }}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        {% macro _render_escalation_card(convo) %}
+        <div class="col-12 col-md-6 col-xl-4">
+          <div class="convo-card card p-3"
+               onclick="showThread('{{ convo.key }}', '{{ convo.display_name | e }}')">
+            <div class="d-flex justify-content-between align-items-start mb-1">
+              <span class="patient-name">{{ convo.display_name }}</span>
+              {% if convo.needs_reply %}
+              <span class="badge bg-danger">{{ "%.0f" | format(convo.hours_waiting) }}h wait</span>
+              {% endif %}
+            </div>
+            <div class="text-muted" style="font-size:.78rem">{{ convo.customer_phone }}</div>
+            {% if convo.last_inbound %}
+            <div class="msg-preview mt-2">
+              <i class="bi bi-chat-left-text-fill text-primary me-1" style="font-size:.75rem"></i>
+              {{ convo.last_inbound.preview }}
+            </div>
+            {% endif %}
+            <div class="mt-2 d-flex flex-wrap gap-1">
+              {% for cat in convo.escalation_flags.keys() %}
+              {% set lbl = escalation_labels[cat] %}
+              <span class="badge bg-{{ lbl[1] }} badge-escalation">{{ lbl[0] }}</span>
+              {% endfor %}
+            </div>
+            <div class="mt-2 text-muted" style="font-size:.73rem">
+              {{ convo.total_messages }} messages &middot;
+              {% if convo.zoho_url %}
+              <a href="{{ convo.zoho_url }}" target="_blank" onclick="event.stopPropagation()"
+                 class="text-primary">Open in CRM <i class="bi bi-box-arrow-up-right"></i></a>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+        {% endmacro %}
+
+        <!-- Billing -->
+        {% if summary.billing_escalations %}
+        <div class="mb-4">
+          <h6 class="section-title text-warning mb-3">
+            <i class="bi bi-cash-coin me-2"></i>💰 Billing
+            <span class="badge bg-warning text-dark ms-2">{{ summary.billing_escalations | length }}</span>
+          </h6>
+          <div class="row g-3">
+            {% for convo in summary.billing_escalations %}
+            {{ _render_escalation_card(convo) }}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Pre-Op -->
+        {% if summary.pre_op_escalations %}
+        <div class="mb-4">
+          <h6 class="section-title text-info mb-3">
+            <i class="bi bi-heart-pulse me-2"></i>🩺 Pre-Op
+            <span class="badge bg-info text-dark ms-2">{{ summary.pre_op_escalations | length }}</span>
+          </h6>
+          <div class="row g-3">
+            {% for convo in summary.pre_op_escalations %}
+            {{ _render_escalation_card(convo) }}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+        <!-- Scheduling -->
+        {% if summary.scheduling_escalations %}
+        <div class="mb-4">
+          <h6 class="section-title text-primary mb-3">
+            <i class="bi bi-calendar-check me-2"></i>📅 Scheduling
+            <span class="badge bg-primary ms-2">{{ summary.scheduling_escalations | length }}</span>
+          </h6>
+          <div class="row g-3">
+            {% for convo in summary.scheduling_escalations %}
+            {{ _render_escalation_card(convo) }}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+
+      {% endif %}
+    </div>
+
+    <!-- ── All Conversations Tab ── -->
+    <div class="tab-pane fade" id="tab-all">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <span class="text-muted small">{{ summary.all_conversations | length }} conversations with inbound messages</span>
+        <input type="search" class="form-control form-control-sm search-box"
+               id="searchBox" placeholder="Search name or phone…" oninput="filterConvos(this.value)">
+      </div>
+      <div class="row g-3" id="allConvoList">
+        {% for convo in summary.all_conversations %}
+        <div class="col-12 col-md-6 col-xl-4 convo-item"
+             data-search="{{ convo.display_name | lower }} {{ convo.customer_phone }}">
+          <div class="convo-card card p-3"
+               onclick="showThread('{{ convo.key }}', '{{ convo.display_name | e }}')">
+            <div class="d-flex justify-content-between align-items-start mb-1">
+              <span class="patient-name">{{ convo.display_name }}</span>
+              <div class="d-flex gap-1">
+                {% if convo.needs_reply %}
+                <span class="badge bg-danger" style="font-size:.75rem">No Reply</span>
+                {% endif %}
+                {% if convo.needs_escalation %}
+                <span class="badge bg-warning text-dark" style="font-size:.75rem">Escalation</span>
+                {% endif %}
+              </div>
+            </div>
+            <div class="text-muted" style="font-size:.78rem">{{ convo.customer_phone }}</div>
+            {% if convo.last_inbound %}
+            <div class="msg-preview mt-1">{{ convo.last_inbound.preview }}</div>
+            <div class="text-muted mt-1" style="font-size:.73rem">
+              Last inbound: {{ convo.last_inbound.created_time | fmt_dt }}
+              &middot; {{ convo.total_messages }} msgs
+            </div>
+            {% endif %}
+            {% if convo.escalation_flags %}
+            <div class="mt-2 d-flex flex-wrap gap-1">
+              {% for cat in convo.escalation_flags.keys() %}
+              {% set lbl = escalation_labels[cat] %}
+              <span class="badge bg-{{ lbl[1] }} badge-escalation">{{ lbl[0] }}</span>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+  </div> <!-- /tab-content -->
+  {% endif %} <!-- /if summary -->
+</div>
+
+<!-- Thread modal -->
+<div class="modal fade" id="threadModal" tabindex="-1">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <div class="modal-content">
+      <div class="modal-header">
+        <div>
+          <h5 class="modal-title mb-0" id="threadModalTitle">Conversation</h5>
+          <small class="text-muted" id="threadModalPhone"></small>
+        </div>
+        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div id="threadAlerts" class="mb-3"></div>
+        <div id="threadAINote" class="mb-3"></div>
+        <div class="thread-scroll" id="threadMessages">
+          <div class="text-center py-4 text-muted">
+            <div class="spinner-border spinner-border-sm me-2"></div>Loading…
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <a href="#" id="threadCRMLink" target="_blank" class="btn btn-sm btn-outline-secondary d-none">
+          <i class="bi bi-box-arrow-up-right me-1"></i>Open in CRM
+        </a>
+        <button class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div id="toast-container">
+  <div id="mainToast" class="toast align-items-center text-white border-0" role="alert">
+    <div class="d-flex">
+      <div class="toast-body" id="toastBody"></div>
+      <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+const escalationColors = {
+  billing: 'warning', pre_op: 'info', scheduling: 'primary', manager: 'danger'
+};
+const escalationLabels = {
+  billing: '💰 Billing', pre_op: '🩺 Pre-Op', scheduling: '📅 Scheduling', manager: '🚨 Manager'
+};
+
+function showToast(msg, type = 'success') {
+  const el = document.getElementById('mainToast');
+  el.className = `toast align-items-center text-white bg-${type} border-0`;
+  document.getElementById('toastBody').textContent = msg;
+  bootstrap.Toast.getOrCreateInstance(el, { delay: 3000 }).show();
+}
+
+async function doRefresh() {
+  const btn = document.getElementById('refreshBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Syncing…';
+  try {
+    const r = await fetch('/refresh', { method: 'POST' });
+    const data = await r.json();
+    if (data.ok) {
+      document.getElementById('fetchedAt').textContent = data.fetched_at;
+      showToast(`Synced ${data.total} conversations.`, 'success');
+      setTimeout(() => location.reload(), 800);
+    } else {
+      showToast('Refresh failed: ' + data.error, 'danger');
+    }
+  } catch (e) {
+    showToast('Refresh failed: ' + e, 'danger');
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Refresh';
+  }
+}
+
+async function showThread(key, name) {
+  document.getElementById('threadModalTitle').textContent = name;
+  document.getElementById('threadModalPhone').textContent = '';
+  document.getElementById('threadAlerts').innerHTML = '';
+  document.getElementById('threadAINote').innerHTML = '';
+  document.getElementById('threadMessages').innerHTML =
+    '<div class="text-center py-4 text-muted"><div class="spinner-border spinner-border-sm me-2"></div>Loading…</div>';
+  const crmLink = document.getElementById('threadCRMLink');
+  crmLink.classList.add('d-none');
+
+  const modal = new bootstrap.Modal(document.getElementById('threadModal'));
+  modal.show();
+
+  try {
+    const r = await fetch(`/conversation/${encodeURIComponent(key)}`);
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+
+    document.getElementById('threadModalPhone').textContent =
+      `${data.phone}  ·  ${data.total_messages} msgs total  ·  ${data.session_count} conversation session(s)`;
+
+    // Alerts
+    let alerts = '';
+    if (data.needs_reply) {
+      alerts += `<div class="alert alert-danger py-2 mb-2">
+        <i class="bi bi-clock-history me-2"></i>
+        <strong>No reply for ${data.hours_waiting}h</strong> — this patient is waiting.
+      </div>`;
+    }
+    if (data.escalation_flags.length) {
+      const badges = data.escalation_flags.map(f =>
+        `<span class="badge bg-${escalationColors[f]} me-1">${escalationLabels[f]}</span>`
+      ).join('');
+      alerts += `<div class="alert alert-warning py-2 mb-2">
+        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+        <strong>Escalation flags:</strong> ${badges}
+      </div>`;
+    }
+    document.getElementById('threadAlerts').innerHTML = alerts;
+
+    // AI note
+    if (data.ai_note) {
+      document.getElementById('threadAINote').innerHTML =
+        `<div class="alert alert-dark py-2 mb-2">
+          <i class="bi bi-stars me-2"></i><strong>AI Analysis:</strong> ${data.ai_note}
+        </div>`;
+    }
+
+    // CRM link
+    if (data.zoho_url) {
+      crmLink.href = data.zoho_url;
+      crmLink.classList.remove('d-none');
+    }
+
+    // Messages (with session-break dividers)
+    const msgs = data.messages.map(m => {
+      if (m.session_break) {
+        return `<div class="text-center my-3">
+          <span class="badge bg-secondary px-3 py-1" style="font-size:.75rem">
+            ⏸ New conversation session · ${m.gap_hours}h gap
+          </span>
+        </div>`;
+      }
+      const isIn = m.type === 'Inbound';
+      const dir = isIn ? 'inbound' : 'outbound';
+      const via = m.sent_via ? ` · ${m.sent_via}` : '';
+      const content = m.content.replace(/</g, '&lt;').replace(/\n/g, '<br>');
+      return `<div class="mb-3 msg-${dir}">
+        <div class="msg-bubble">${content}</div>
+        <div class="msg-meta">${m.time}${via}</div>
+      </div>`;
+    }).join('');
+    document.getElementById('threadMessages').innerHTML = msgs || '<p class="text-muted text-center">No messages.</p>';
+
+    // Scroll to bottom
+    const el = document.getElementById('threadMessages');
+    el.scrollTop = el.scrollHeight;
+
+  } catch (e) {
+    document.getElementById('threadMessages').innerHTML =
+      `<div class="alert alert-danger">Failed to load: ${e.message}</div>`;
+  }
+}
+
+function filterConvos(q) {
+  const lower = q.toLowerCase();
+  document.querySelectorAll('.convo-item').forEach(el => {
+    const match = el.dataset.search.includes(lower);
+    el.style.display = match ? '' : 'none';
+  });
+}
+</script>
+</body>
+</html>
